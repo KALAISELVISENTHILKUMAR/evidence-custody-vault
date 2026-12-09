@@ -37,3 +37,37 @@ blob; verification checks referenced blobs, not the orphan inventory.
 
 AI-assisted portfolio starter tested on synthetic evidence. Not production
 forensics or a legal chain-of-custody system.
+
+## Optional local inbox watcher
+
+On Linux/macOS, make a dedicated, non-symlink inbox outside the vault:
+
+```sh
+mkdir demo-inbox
+python watch_inbox.py demo-vault demo-inbox --case case-1 --actor analyst-a
+```
+
+Keep that process running, then in another terminal under the repo:
+
+```sh
+printf 'new synthetic review note\n' > demo-inbox/note.txt
+python vault.py demo-vault history case-1
+python vault.py demo-vault verify --checkpoint trusted-checkpoint.json
+```
+
+Wait for the watcher to print an `ingested` JSON record before querying history.
+It also processes existing eligible files after two stable scans. Use Ctrl+C
+to stop it. For a quick finite run use `--poll 0.25 --stop-after-polls 8`.
+The watcher is opt-in, local-only, and does not install a service or run at
+startup. It never moves, edits or deletes inbox files and never uses a network.
+
+A file must be a direct regular child with a portable filename and stable
+metadata on two scans, before/after reading, and at re-stat. Name and content
+determine a custody ID; changing content under the same name creates a revision
+and replaying a previously seen name/content pair is idempotent across restarts.
+The watcher emits structured reasons and skips symbolic and hard links, nested items, and
+oversized files (4 MiB default). Prefer atomic producer rename from outside the
+inbox for guaranteed completeness; the two-scan heuristic is not a protocol for
+slow in-place writers. Use a dedicated small folder controlled by a single
+trusted local operator. It is not hardened against a malicious concurrent
+filesystem writer; no mounted or real production evidence is required.
