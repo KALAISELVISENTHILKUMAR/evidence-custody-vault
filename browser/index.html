@@ -1,0 +1,111 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; script-src 'sha256-L1puHPfmw08CYXmHmxvbzOixokmNrjfQ/Co7InojJL8='; style-src 'sha256-FYg7w792DGKBP+obs7WTdJF3aXZttxipn37cps02HiE='; object-src 'none'">
+<title>Evidence Custody Vault</title><style>:root{color-scheme:light;--ink:#142244;--muted:#42516f;--accent:#315add;--bg:#f4f7fd}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}main{width:min(940px,94%);margin:28px auto 64px}header{padding:26px;background:#162a59;color:#fff;border-radius:16px}h1,h2,p{margin:.2em 0 .6em}header p{color:#dce8ff}.pill{display:inline-block;border-radius:50px;background:#eaf0ff;color:#203f91;padding:.18em .66em;font-size:.85rem;font-weight:600}section{margin-top:14px;padding:18px;background:#fff;border:1px solid #dbe3f4;border-radius:14px}label{display:block;font-weight:600;margin:.45em 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(195px,1fr));gap:12px}input,textarea{width:100%;font:inherit;color:inherit;border:1px solid #a9b9d9;border-radius:8px;padding:.5em;background:#fff}input[type=file]{overflow:hidden}textarea{min-height:116px;font-family:ui-monospace,monospace;font-size:.88rem}button{font:600 .92rem system-ui;border:0;background:var(--accent);color:#fff;border-radius:8px;padding:.65em 1.05em;margin:7px 7px 0 0;cursor:pointer}button.secondary{background:#e7eeff;color:#1d3e91}button[disabled]{opacity:.55;cursor:wait}pre{overflow:auto;max-height:390px;min-height:48px;background:#edf2ff;border-radius:8px;padding:12px;font-size:.85rem;white-space:pre-wrap;overflow-wrap:anywhere}.muted{color:var(--muted);font-size:.91rem}.actions{margin-top:9px}.metric{font-weight:650}
+</style></head><body><main><header><span class="pill">Evidence workspace</span><h1>Evidence Custody Vault</h1><p>Hash selected bytes here and keep a local, independently checkable manifest. No files are uploaded or stored by this page.</p></header>
+<section><h2>Record custody</h2><div class="grid"><label>Case ID<input id="case" placeholder="case-01"></label><label>Evidence ID<input id="evidence" placeholder="review-note-01"></label><label>Current custodian ID<input id="actor" placeholder="analyst-a"></label><label>Transfer to ID<input id="target" placeholder="analyst-b"></label><label>Local evidence file<input id="file" type="file"></label></div>
+<div class="actions"><button id="add">Hash and add evidence</button><button id="transfer">Record transfer</button><button class="secondary" id="match">Verify selected file against ID</button></div>
+<p class="muted">Use opaque IDs, not personal information. This manifest records hashes, not file contents. Retain the original separately.</p></section>
+<section><h2>Verification and export</h2><div class="grid"><label>Manifest JSON to load<input id="manifest" type="file" accept=".json,application/json"></label><label>Independent checkpoint JSON<input id="checkpoint" type="file" accept=".json,application/json"></label></div>
+<div class="actions"><button id="load">Verify and load manifest</button><button class="secondary" id="save">Download manifest</button><button class="secondary" id="pin">Download checkpoint</button></div>
+<p class="muted">Reload clears the in-memory session. Save the manifest before closing. A hash chain does not authenticate the custodian or replace forensic storage. Keep the checkpoint independently.</p></section>
+<section><h2>Custody summary</h2><p class="metric" id="status" aria-live="polite">New local session.</p><pre id="report">No evidence recorded.</pre></section>
+</main><script>"use strict";
+const zero = "0".repeat(64);
+const token = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+const hex = /^[a-f0-9]{64}$/;
+function stable(x) {
+  if (Array.isArray(x)) return "[" + x.map(stable).join(",") + "]";
+  if (x && typeof x === "object") return "{" + Object.keys(x).sort().map(k=>JSON.stringify(k)+":"+stable(x[k])).join(",") + "}";
+  return JSON.stringify(x);
+}
+async function sha(data) {
+  const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+  return [...new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256",bytes))].map(b=>b.toString(16).padStart(2,"0")).join("");
+}
+function normal(value) {
+  if (typeof value !== "string" || !token.test(value)) throw Error("Use an opaque 1–64 character identifier.");
+  return value;
+}
+function head(rows, n=rows.length) { return {count:n,head:n?rows[n-1].hash:zero}; }
+async function verify(rows,checkpoint) {
+  if (!Array.isArray(rows) || rows.length>1000) throw Error("Manifest must contain 0–1,000 events.");
+  const known = new Map();
+  let previous=zero;
+  for (const [i,row] of rows.entries()) {
+    if (!row || Object.keys(row).sort().join(",") !== "event,hash") throw Error("Invalid manifest wrapper.");
+    const e=row.event;
+    if (!e || Object.keys(e).sort().join(",")!=="action,actor,at,case,evidence,previous,seq,value" ||
+        e.seq!==i+1 || e.previous!==previous ||
+        typeof e.at!=="string" || !Number.isFinite(Date.parse(e.at)) ||
+        typeof row.hash!=="string" || !hex.test(row.hash) || row.hash!==await sha(stable(e))) throw Error("Manifest chain failed.");
+    for (const k of ["actor","case","evidence"]) normal(e[k]);
+    const key=stable([e.case,e.evidence]), old=known.get(key);
+    if (e.action==="ingest" && !old && typeof e.value==="string" && hex.test(e.value))
+      known.set(key,{case:e.case,evidence:e.evidence,holder:e.actor,digest:e.value});
+    else if(e.action==="transfer" && old && e.actor===old.holder && e.value!==e.actor)
+      known.set(key,{...old,holder:normal(e.value)});
+    else throw Error("Duplicate evidence or invalid custody transition.");
+    previous=row.hash;
+  }
+  if (checkpoint!==undefined) {
+    if (!checkpoint || Object.keys(checkpoint).sort().join(",")!=="count,head" ||
+        !Number.isInteger(checkpoint.count) || checkpoint.count<0 || checkpoint.count>rows.length ||
+        stable(checkpoint)!==stable(head(rows,checkpoint.count))) throw Error("Checkpoint does not match this prefix.");
+  }
+  return {head:head(rows),inventory:[...known.values()],checkpoint_verified:checkpoint!==undefined};
+}
+async function append(rows,{action,actor,case:caseId,evidence,value}) {
+  if (rows.length>=1000) throw Error("Manifest is at its session limit.");
+  const e={action,actor:normal(actor),case:normal(caseId),evidence:normal(evidence),value,
+           at:new Date().toISOString(),seq:rows.length+1,previous:head(rows).head};
+  const staged=[...rows,{event:e,hash:await sha(stable(e))}];
+  return {staged,report:await verify(staged)};
+}
+if (typeof module!=="undefined") module.exports={verify,append,sha,head};
+
+const $=id=>document.getElementById(id);
+let rows=[],busy=false;
+const status=text=>{$("status").textContent=text};
+const read=(id)=>$(id).files[0];
+function field(k) { return $(k).value.trim(); }
+function download(name,data) {
+  const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));
+  const el=document.createElement("a");el.href=url;el.download=name;el.click();
+  setTimeout(()=>URL.revokeObjectURL(url),2000);
+}
+async function digestFile() {
+  const f=read("file");
+  if(!f||f.size>32000000)throw Error("Select a local file of no more than 32 MB.");
+  return sha(await f.arrayBuffer());
+}
+async function jsonInput(key,required) {
+  const f=read(key);
+  if(!f&&!required)return undefined;
+  if(!f||f.size>2000000)throw Error("Select a local JSON document of no more than 2 MB.");
+  try {return JSON.parse(await f.text())} catch {throw Error("The selected JSON document could not be parsed.")}
+}
+function show(report,text) {
+  $("report").textContent=JSON.stringify(report,null,2);
+  status(text);
+}
+function act(id,fn) {
+  $(id).onclick=async()=>{
+    if(busy)return;
+    if(!globalThis.crypto?.subtle){status("Use HTTPS, localhost, or a browser with secure local Web Crypto support.");return}
+    busy=true;
+    try {await fn()} catch(e){status(e instanceof Error?e.message:"Could not complete this step.")}
+    finally{busy=false;}
+  };
+}
+act("add",async()=>{const r=await append(rows,{action:"ingest",actor:field("actor"),case:field("case"),evidence:field("evidence"),value:await digestFile()});
+  rows=r.staged;show(r.report,"Evidence hashed locally and added.")});
+act("transfer",async()=>{const r=await append(rows,{action:"transfer",actor:field("actor"),case:field("case"),evidence:field("evidence"),value:field("target")});
+  rows=r.staged;show(r.report,"Custody transfer recorded.")});
+act("match",async()=>{const r=await verify(rows), match=r.inventory.find(x=>x.case===field("case")&&x.evidence===field("evidence"));
+  if(!match)throw Error("No matching case/evidence ID.");
+  const equal=match.digest===await digestFile();show(r,equal?"Selected bytes match the evidence digest.":"Selected bytes do not match the evidence digest.")});
+act("load",async()=>{const [candidate,checkpoint]=await Promise.all([jsonInput("manifest",true),jsonInput("checkpoint",false)]);
+  const r=await verify(candidate,checkpoint);rows=candidate;show(r,checkpoint?"Manifest and independent checkpoint verified.":"Manifest chain verified; no trusted checkpoint supplied.")});
+act("save",async()=>{await verify(rows);download("custody-manifest.json",rows);status("Manifest download requested.")});
+act("pin",async()=>{await verify(rows);download("custody-checkpoint.json",head(rows));status("Checkpoint download requested. Keep it separately.")});
+</script></body></html>
