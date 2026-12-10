@@ -1,5 +1,7 @@
 # Evidence Custody Vault
 
+[Open the live browser tool](https://kalaiselvisenthilkumar.github.io/evidence-custody-vault/browser/). Hashes selected files and checks custody records in the browser without uploading the files. It operates while open and is not an always-on service.
+
 Offline local exercise for case manifests, content addressing, custody changes,
 and verification against a separately kept checkpoint. Python 3.11+; no dependencies.
 
